@@ -102,6 +102,8 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
   const cv = document.getElementById('game');
   const g = cv.getContext('2d');
   const W = 512, H = 448;
+  // render at 2× the logical 512×448 so the kid heads (and text) stay crisp when the canvas is scaled up
+  const RES = 2; cv.width = W*RES; cv.height = H*RES;
   // mute toggles (music + sound effects)
   const bMusic=document.getElementById('mMusic'), bSfx=document.getElementById('mSfx');
   if(bMusic) bMusic.addEventListener('click',()=>{ musicOn=!musicOn; bMusic.innerHTML=musicOn?'&#9834; MUSIC: ON':'&#9834; MUSIC: OFF'; bMusic.classList.toggle('off',!musicOn); startMusic(); });
@@ -223,12 +225,13 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
     pitch:null, ptimer:0,
     bases:[[],[],[]], runSel:1,
     result:null, resultTimer:0, lastView:'bat',
-    field:null, baseFlash:0, netFlash:0, shake:0, t:0, msg:''
+    field:null, baseFlash:0, netFlash:0, shake:0, t:0, msg:'',
+    order:{A:0,B:0}                                         // batting-order slot per team (which kid is up)
   };
 
   function resetGame(){
     Object.assign(game,{teams:{A:{pts:0,runs:0},B:{pts:0,runs:0}}, line:{}, half:'top', inning:1,
-      balls:0,strikes:0,outs:0, racketX:BOX_C, bases:[[],[],[]], runSel:1, result:null, field:null}); state='TITLE';
+      balls:0,strikes:0,outs:0, racketX:BOX_C, bases:[[],[],[]], runSel:1, result:null, field:null, order:{A:-1,B:-1}}); state='TITLE';
   }
   // ── teams / scoring ──
   function battingTeam(){ return game.half==='top'?'A':'B'; }
@@ -237,7 +240,7 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
   function addOff(pts,runs){ const t=battingTeam(); game.teams[t].pts+=pts; game.teams[t].runs+=(runs||0); const c=curCell(); c.pts+=pts; c.runs+=(runs||0); }
   function addDef(pts){ game.teams[defendingTeam()].pts+=pts; curCell().def+=pts; }
   function startPlay(){ resetGame(); newBatter(); newPitch(); }
-  function newBatter(){ game.balls=0; game.strikes=0; }
+  function newBatter(){ game.balls=0; game.strikes=0; game.order[battingTeam()]++; }   // next kid in the lineup steps up
 
   function newPitch(){
     game.swung=false; game.result=null; game.field=null; game.runSel=1;   // default: run classic (to 1st)
@@ -417,6 +420,9 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
     mk(0, firstBase(d), true, d);                          // batter -> first base in the chosen direction
     // every runner already on base keeps rounding one bag in their OWN direction on the hit
     for(let i=0;i<3;i++){ const bse=i+1; game.bases[i].forEach(dir=>{ mk(bse, nextBase(bse,dir), false, dir); }); }
+    { const bt=battingTeam(); let back=1;
+      R.forEach(r=>{ if(r.isBatter) r.kid=batterKid(bt); });
+      R.filter(r=>!r.isBatter).sort((a,b)=>a.from-b.from).forEach(r=>{ r.kid=prevBatterKid(bt,back++); }); }
     let lead=-1, leadBase=-1; R.forEach((r,i)=>{ if(moving(r)){ lead=i; leadBase=r.to; } });
     game.field = {
       phase:'air', t:0, land, RUN:150, hitSpeed,
@@ -711,8 +717,37 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
     g.fillStyle=shade(cap,0.82); rr(cx-r*1.05,cy-r*0.22,r*2.1,r*0.5,r*0.22); g.fill();
   }
 
+  // ── KIDS-LEAGUE HEAD SPRITES ──────────────────────────────────────
+  // heads/heads-<team>.webp: an 8×8 grid of 124px cells. Rows = camera views, columns = the 8 kids.
+  // Kids 0,2,4,6 wear ball caps; kids 1,3,5,7 wear batting helmets. Team A = purple, Team B = white.
+  const HEAD_CELL=124, HEAD_CHIN=0.80;   // HEAD_CHIN = where the chin/neck sits, as a fraction of the cell height
+  const HV={FRONT:0, BACK:1, QL:2, QR:3, RQL:4, RQR:5, PL:6, PR:7};   // front · back · ¾ L/R · rear-¾ L/R · profile L/R
+  const HEAD_IMG={};
+  if(typeof Image!=='undefined') [['A','purple'],['B','white']].forEach(([t,n])=>{ const im=new Image(); im.src='heads/heads-'+n+'.webp'; HEAD_IMG[t]=im; });
+  const LINEUP=[0,1,2,3,4,5,6,7];                       // batting order (cycles)
+  const FIELD_KIDS={P:0, C:1, B1:2, B2:3, SS:4, B3:5, LF:6, CF:7, RF:2};   // 9 positions, 8 kids — RF doubles up with 1B
+  function batterKid(team){ const n=(game.order&&game.order[team])||0; return LINEUP[((n%8)+8)%8]; }
+  function prevBatterKid(team,back){ const n=((game.order&&game.order[team])||0)-back; return LINEUP[((n%8)+8)%8]; }
+  // draw one kid head with its chin at (x,y); size = drawn cell height (the visible head is ~¾ of it)
+  function drawKidHead(team,view,kid,x,y,size){
+    const im=HEAD_IMG[team]; if(!im||!im.complete||!im.naturalWidth) return false;
+    g.drawImage(im, kid*HEAD_CELL, view*HEAD_CELL, HEAD_CELL, HEAD_CELL, x-size/2, y-size*HEAD_CHIN, size, size);
+    return true;
+  }
+  // which way a head faces for on-screen motion (dx,dy). The field camera sits behind home, so
+  // moving up-screen = running away from us (rear views), down-screen = toward us (¾ front views).
+  function headViewFor(dx,dy){
+    if(Math.hypot(dx,dy)<0.01) return HV.FRONT;
+    if(Math.abs(dx)>Math.abs(dy)*1.6) return dx>0?HV.PR:HV.PL;
+    if(dy<0) return Math.abs(dx)<Math.abs(dy)*0.25 ? HV.BACK : (dx>0?HV.RQR:HV.RQL);
+    return Math.abs(dx)<Math.abs(dy)*0.25 ? HV.FRONT : (dx>0?HV.QR:HV.QL);
+  }
+  // field-camera depth: players near home (bottom) are closer to the camera than the outfield (top)
+  function fieldDepth(y){ const t=Math.max(0,Math.min(1,(y-110)/(FHOME.y-110))); return 0.82+0.3*t; }
+
   // hand-drawn, athletic player (fielders / runners): tapered torso, jointed limbs, cleats, inked shading
-  function player(x,y,jersey,pant,sc,idx){
+  // head (optional) = {team, view, kid} -> draws that kid's sprite head instead of the generic one
+  function player(x,y,jersey,pant,sc,idx,head){
     sc=sc||1; idx=idx||0;
     g.save(); g.translate(x, y + Math.sin((game.t+idx*9)/16)*1.2); g.scale(sc,sc); g.lineJoin='round'; g.lineCap='round';
     const ink='rgba(18,18,26,0.55)', jHi=shade(jersey,1.16), jSh=shade(jersey,0.8),
@@ -741,7 +776,7 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
     g.fillStyle=shade(pant,0.55); rr(-5.6,3.4,11.2,2.3,1); g.fill();                                   // belt
     arm(-6.4,true,true);                                                                               // front arm + glove
     g.fillStyle=skD; rr(-1.8,-12.6,3.6,4.6,1.4); g.fill();                                             // neck
-    drawHead(0,-14.6,5.2,C.navy);
+    if(!(head && drawKidHead(head.team,head.view,head.kid,0,-10.4,28))) drawHead(0,-14.6,5.2,C.navy);
     g.restore();
   }
 
@@ -870,7 +905,7 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
       g.fillStyle='#7a5230'; g.beginPath(); g.arc(0,2,3.2,0,7); g.fill();
     }
     g.fillStyle=shade(C.skin,0.9); rr(-1.8,-13,3.6,4,1.4); g.fill();                                     // neck
-    drawHead(0,-15,4.6,C.navy);                                                                          // smaller, realistic head
+    if(!drawKidHead(defendingTeam(),HV.FRONT,FIELD_KIDS.P,0,-11,23)) drawHead(0,-15,4.6,C.navy);        // far away on the mound -> smallest head
     g.restore();
   }
 
@@ -914,6 +949,8 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
     g.fillStyle=shade(C.skin,0.9); g.beginPath(); g.arc(gx,gy,2.4,0,7); g.fill();   // gloved hands
     // neck + SMALL batting helmet (realistic head size) with a brim
     g.fillStyle=shade(C.skin,0.8); rr(-2.2,-22.5,4.4,4.5,1.4); g.fill();
+    // kid head from behind, turned toward the pitcher (rear-¾ left) — closest player to the camera
+    if(drawKidHead(battingTeam(),HV.RQL,batterKid(battingTeam()),0,-19.5,31)){ g.restore(); drawRacket(bx,by-4); return; }
     const hh=g.createRadialGradient(-1.6,-29,0.5,0,-27,5.2); hh.addColorStop(0,shade(Jd,1.3)); hh.addColorStop(1,shade(Jd,0.76));
     g.fillStyle=hh; g.beginPath(); g.arc(0,-27,4.7,0,7); g.fill(); g.strokeStyle=ink; g.lineWidth=1; g.stroke();
     g.fillStyle=shade(Jd,0.7); g.beginPath(); g.arc(-4,-26,1.7,0,7); g.fill();        // ear flap
@@ -949,8 +986,9 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
     g.fillStyle=cg; g.fill(); g.strokeStyle=ink; g.lineWidth=1.2; g.stroke();
     g.strokeStyle='rgba(28,28,38,0.5)'; g.lineWidth=2.2; g.beginPath(); g.moveTo(-8,-7); g.lineTo(8,5); g.moveTo(8,-7); g.lineTo(-8,5); g.stroke();   // X harness
     // helmet — back of the catcher's cage/skull cap
-    const hg=g.createRadialGradient(-2,-16,1,0,-14,8); hg.addColorStop(0,'#9a9aa8'); hg.addColorStop(1,'#565662');
-    g.fillStyle=hg; g.beginPath(); g.arc(0,-14,8,0,7); g.fill(); g.strokeStyle=ink; g.lineWidth=1; g.stroke();
+    if(!drawKidHead(defendingTeam(),HV.BACK,FIELD_KIDS.C,0,-7,29)){
+      const hg=g.createRadialGradient(-2,-16,1,0,-14,8); hg.addColorStop(0,'#9a9aa8'); hg.addColorStop(1,'#565662');
+      g.fillStyle=hg; g.beginPath(); g.arc(0,-14,8,0,7); g.fill(); g.strokeStyle=ink; g.lineWidth=1; g.stroke(); }
     g.restore();
     if(state==='PITCH'){ const mx=game.pitch&&game.pitch.released?game.pitch.tx:BOX_C; g.fillStyle='#7a5230'; g.beginPath(); g.arc(mx,CONTACT_Y,7,0,7); g.fill(); g.strokeStyle='rgba(0,0,0,0.3)'; g.lineWidth=1; g.stroke(); } // catcher's mitt tracks the pitch
   }
@@ -1094,6 +1132,7 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
         if(f.cover>=0){ const cf=f.fielders[f.cover]; g.strokeStyle=C.blue; g.lineWidth=2; g.beginPath(); g.arc(cf.x,cf.y-4,15,0,7); g.stroke(); ptxt('COVER',cf.x,cf.y-30,C.blue,7,'center'); } }
       // every offensive runner — they carry RACKETS and can deflect their own team's live ball
       const oJ=batJersey(), oP=batPant(), dJ=fieldJersey(), dP=fieldPant();   // offence vs defence colours for this half
+      const oT=battingTeam(), dT=defendingTeam();
       const live=f.runners.filter(r=>!r.out);
       const info=live.map(r=>{ const r0=runnerPos(r);
         const tb=(r.to!==r.from)?r.to:nextBase(r.from,r.dir), a=basePos(r.from), bp=basePos(tb);
@@ -1108,7 +1147,8 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
           if(Math.hypot(o.r0.x-r0.x,o.r0.y-r0.y)<13 && (o.lx*it.lx+o.ly*it.ly)>0.6){ same++; if(j<idx) before++; } }
         const fan = same>1 ? (before-(same-1)/2)*13 : 0;
         const rp={ x: r0.x + it.lx*(11+fan), y: r0.y + it.ly*(11+fan) };
-        player(rp.x,rp.y,oJ,oP,0.8, r.isBatter?99:50);
+        const rdir=(r.to!==r.from && r.prog<1) ? {x:it.ly, y:-it.lx} : {x:0, y:0};   // travel direction (lane normal rotated back)
+        player(rp.x,rp.y,oJ,oP,0.8*fieldDepth(rp.y), r.isBatter?99:50, {team:oT, kid:r.kid==null?0:r.kid, view:headViewFor(rdir.x,rdir.y)});
         g.strokeStyle='#6a4a2a'; g.lineWidth=2; g.beginPath(); g.moveTo(rp.x+4,rp.y-1); g.lineTo(rp.x+9,rp.y-7); g.stroke();        // racket handle
         g.strokeStyle=C.gold; g.lineWidth=1.5; g.beginPath(); g.ellipse(rp.x+10,rp.y-8,2.6,3.8,0.5,0,7); g.stroke();               // racket head
         // direction cue: orange ring = CLOCKWISE (running to 3rd), cyan ring = classic CCW; chevron points to the next bag
@@ -1120,7 +1160,10 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
       });
       // 9 fielders; the controlled (nearest) one gets a marker
       f.fielders.forEach((fl,i)=>{
-        player(fl.x,fl.y,dJ,dP,0.8,i);   // DEFENCE stays on the inside (infield); smaller so runners read clearly
+        // face the way they're moving (kept for a moment after they stop), else face home
+        const mdx=fl.x-(fl.px==null?fl.x:fl.px), mdy=fl.y-(fl.py==null?fl.y:fl.py); fl.px=fl.x; fl.py=fl.y;
+        if(Math.hypot(mdx,mdy)>0.4){ fl.hv=headViewFor(mdx,mdy); fl.hold=20; } else if(fl.hold>0) fl.hold--; else fl.hv=HV.FRONT;
+        player(fl.x,fl.y,dJ,dP,0.8*fieldDepth(fl.y),i,{team:dT, kid:FIELD_KIDS[FORM_KEYS[i]], view:fl.hv==null?HV.FRONT:fl.hv});   // DEFENCE
         if(i===f.ctrl && f.phase!=='throw'){ g.strokeStyle=C.yellow; g.lineWidth=2; g.beginPath(); g.arc(fl.x,fl.y-4,16,0,7); g.stroke();
           ptxt('▼',fl.x,fl.y-30,C.yellow,9,'center'); }
       });
@@ -1206,6 +1249,7 @@ canvas{ position:absolute; inset:0; width:100%; height:100%; touch-action:none; 
   }
 
   function render(){
+    g.setTransform(RES,0,0,RES,0,0);
     g.save(); if(game.shake>0) g.translate((Math.random()-0.5)*game.shake,(Math.random()-0.5)*game.shake);
     g.clearRect(-16,-16,W+32,H+32);
     if(state==='TITLE'){ drawTitle(); g.restore(); return; }

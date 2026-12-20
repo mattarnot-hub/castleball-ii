@@ -42,6 +42,8 @@ A self-contained stadium sim in [`game.html`](game.html), rendered at **512×448
 
 > **Speed note:** the simulation runs on a fixed 60 Hz timestep, so ball/pitch physics play at the same (deliberately readable) speed on any monitor, including high-refresh displays.
 
+**Kids League heads:** every player wears one of 16 hand-drawn kid heads (8 per team — purple & green for Team A, white & silver for Team B) from [`heads/`](heads/). Each kid has 8 camera views, so the batter is seen from behind looking at the pitcher, the pitcher faces you, the catcher shows the back of the helmet, and fielders/runners turn their heads the way they're moving. Players (and heads) get smaller the deeper they are on the field. The batting order rotates through all 8 kids.
+
 **Baseball functionality:** balls / strikes / outs tracked on a **B-S-O scoreboard**, **4 balls = walk**, **3 strikes = strikeout** (the ball reaches the **Castle Gate** for a +50 defensive Gate Goal), 3 outs per inning, **3 innings** per game.
 
 **Controls**
